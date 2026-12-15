@@ -14,6 +14,7 @@ use App\Modules\Users\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Intervention\Image\Laravel\Facades\Image;
@@ -153,23 +154,26 @@ class PalletPhotoService
 
     public function gallery(User $actor, ListQueryData $queryData, array $filters = []): OffsetPaginationResult
     {
+        $recordedStatus = DB::raw('COALESCE(new_status_id, old_status_id)');
+        $deliveryStatuses = Status::query()->select('id')->whereIn('slug', ['bij-de-klant', 'ophalen-klant']);
         $query = PalletPhoto::query()->with([
-            'pallet.user.customerDetail',
-            'pallet.currentStatus',
+            'pallet',
+            'client.customerDetail',
             'oldStatus',
             'newStatus',
             'uploadedByUser.role',
             'serviceReport',
         ]);
 
-        $query->where(function (Builder $visiblePhotos) use ($actor): void {
+        $query->where(function (Builder $visiblePhotos) use ($actor, $recordedStatus, $deliveryStatuses): void {
             // Older delivery images were saved as scan/status photos. Keep
             // those visible, but never mix damage-report evidence into the
             // Delivery Information gallery.
-            $visiblePhotos->where(function (Builder $deliveryPhotos): void {
+            $visiblePhotos->where('type', PalletPhotoType::DeliveryPhoto);
+            $visiblePhotos->orWhere(function (Builder $deliveryPhotos) use ($recordedStatus, $deliveryStatuses): void {
                 $deliveryPhotos
                     ->where('type', '!=', PalletPhotoType::DamageReport)
-                    ->whereHas('pallet.currentStatus', fn (Builder $statusQuery) => $statusQuery->whereIn('slug', ['bij-de-klant', 'ophalen-klant']));
+                    ->whereIn($recordedStatus, $deliveryStatuses);
             });
 
             // Admins can inspect every image attached to a no-QR pallet from
@@ -187,21 +191,11 @@ class PalletPhotoService
         }
 
         if (isset($filters['client_id']) && $filters['client_id'] !== '') {
-            $clientId = (int) $filters['client_id'];
-            $query->where(function (Builder $clientQuery) use ($clientId): void {
-                $clientQuery
-                    ->where('client_id', $clientId)
-                    ->orWhere(function (Builder $legacyClientQuery) use ($clientId): void {
-                        $legacyClientQuery
-                            ->whereNull('client_id')
-                            ->whereHas('pallet', fn (Builder $palletQuery) => $palletQuery->where('user_id', $clientId));
-                    });
-            });
+            $query->where('client_id', (int) $filters['client_id']);
         }
 
         if (isset($filters['status_id']) && $filters['status_id'] !== '') {
-            $statusId = (int) $filters['status_id'];
-            $query->whereHas('pallet', fn (Builder $palletQuery) => $palletQuery->where('current_status_id', $statusId));
+            $query->whereIn($recordedStatus, [(int) $filters['status_id']]);
         }
 
         foreach (['pallet_id', 'warehouse_scope', 'uploaded_by_user_id'] as $filter) {
@@ -235,7 +229,7 @@ class PalletPhotoService
                             ->whereRaw('LOWER(name) LIKE ?', [$search])
                             ->orWhereRaw('LOWER(email) LIKE ?', [$search]);
                     })
-                    ->orWhereHas('pallet.user.customerDetail', function (Builder $customerQuery) use ($search): void {
+                    ->orWhereHas('client.customerDetail', function (Builder $customerQuery) use ($search): void {
                         $customerQuery
                             ->whereRaw('LOWER(company_name) LIKE ?', [$search])
                             ->orWhereRaw('LOWER(kvk) LIKE ?', [$search]);
@@ -369,7 +363,7 @@ class PalletPhotoService
     {
         $query = PalletPhoto::query()
             ->with([
-                'pallet.user.customerDetail',
+                'client.customerDetail',
                 'pallet.currentStatus',
                 'oldStatus',
                 'newStatus',

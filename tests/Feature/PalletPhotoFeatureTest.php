@@ -15,7 +15,7 @@ class PalletPhotoFeatureTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_gallery_shows_non_damage_photos_for_pallets_at_the_customer_or_ready_for_pickup(): void
+    public function test_gallery_filters_delivery_and_legacy_photos_by_recorded_status(): void
     {
         $admin = $this->makeUser('admin');
         $customerA = $this->makeUser('customer');
@@ -35,7 +35,7 @@ class PalletPhotoFeatureTest extends TestCase
         ]);
         $palletC = Pallet::factory()->create([
             'user_id' => $customerA->id,
-            'current_status_id' => $pickupStatus->id,
+            'current_status_id' => $warehouseStatus->id,
         ]);
         $photoA = PalletPhoto::query()->create([
             'pallet_id' => $palletA->id,
@@ -65,7 +65,7 @@ class PalletPhotoFeatureTest extends TestCase
             'new_status_id' => $pickupStatus->id,
             'client_id' => $customerA->id,
             'uploaded_by_user_id' => $admin->id,
-            'type' => 'delivery_photo',
+            'type' => 'scan',
             'mime_type' => 'image/webp',
             'size_bytes' => 5,
             'expires_at' => now()->addHour(),
@@ -346,11 +346,12 @@ class PalletPhotoFeatureTest extends TestCase
             ->assertJsonPath('data.problem_description', 'Driver found damage during delivery.');
     }
 
-    public function test_delivery_photo_is_reencoded_to_webp_in_the_database_and_can_be_opened_from_the_gallery(): void
+    public function test_delivery_photo_remains_in_the_gallery_after_the_pallet_status_and_client_change(): void
     {
         $admin = $this->makeUser('admin');
         $warehouse = $this->makeUser('warehouse_operator');
         $customer = $this->makeUser('customer');
+        CustomerDetail::factory()->create(['user_id' => $customer->id, 'company_name' => 'Original Customer']);
         $status = Status::query()->where('slug', 'bij-de-klant')->firstOrFail();
         $warehouseStatus = Status::query()->where('slug', 'bowido-nl')->firstOrFail();
         $pallet = Pallet::factory()->create([
@@ -403,11 +404,27 @@ class PalletPhotoFeatureTest extends TestCase
             ->assertOk()
             ->assertHeader('content-type', 'image/webp');
 
+        $this->actingAs($admin, 'api')
+            ->putJson("/api/pallets/{$pallet->id}", [
+                'current_status_id' => $warehouseStatus->id,
+                'user_id' => null,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.current_status_id', $warehouseStatus->id)
+            ->assertJsonPath('data.user_id', null);
+
         $this->actingAs($warehouse, 'api')
             ->getJson('/api/gallery')
             ->assertOk()
             ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.id', $photo->id);
+            ->assertJsonPath('data.0.id', $photo->id)
+            ->assertJsonPath('data.0.status.id', $status->id)
+            ->assertJsonPath('data.0.pallet.customer', 'Original Customer')
+            ->assertJsonPath('data.0.delivery_started_at', $response->json('data.delivery_started_at'));
+
+        $this->get($signedPath)
+            ->assertOk()
+            ->assertHeader('content-type', 'image/webp');
     }
 
     public function test_delivery_photos_within_24_hours_share_a_delivery_start_time(): void
@@ -420,6 +437,7 @@ class PalletPhotoFeatureTest extends TestCase
 
         PalletPhoto::query()->create([
             'pallet_id' => $pallet->id,
+            'client_id' => $customer->id,
             'uploaded_by_user_id' => $admin->id,
             'type' => 'delivery_photo',
             'delivery_started_at' => $deliveryStart,
@@ -447,6 +465,7 @@ class PalletPhotoFeatureTest extends TestCase
 
         PalletPhoto::query()->create([
             'pallet_id' => $pallet->id,
+            'client_id' => $customer->id,
             'uploaded_by_user_id' => $admin->id,
             'type' => 'delivery_photo',
             'delivery_started_at' => $oldDeliveryStart,

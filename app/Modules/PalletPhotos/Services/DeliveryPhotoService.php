@@ -44,9 +44,11 @@ class DeliveryPhotoService
                     ->first();
 
                 $deliveryStartedAt = PalletPhoto::query()
-                    ->where('pallet_id', $pallet->id)
+                    ->where('pallet_id', $lockedPallet->id)
+                    ->where('client_id', $lockedPallet->user_id)
                     ->where('type', PalletPhotoType::DeliveryPhoto)
                     ->where('delivery_started_at', '>=', now()->subHours(24))
+                    ->when($deliveryAudit, fn ($query) => $query->where('delivery_started_at', '>=', $deliveryAudit->created_at))
                     ->latest('delivery_started_at')
                     ->value('delivery_started_at') ?? now();
 
@@ -64,7 +66,7 @@ class DeliveryPhotoService
                 // A delivery photo is taken after the pallet has left its
                 // warehouse. Keep the customer's warehouse assignment so the
                 // matching warehouse can still find it in the gallery.
-                'warehouse_scope' => $pallet->user?->customerDetail?->warehouse_scope ?? 'warehouse_nl',
+                'warehouse_scope' => $lockedPallet->user?->customerDetail?->warehouse_scope ?? 'warehouse_nl',
                 // Delivery photos are retained solely in MySQL. The image
                 // gallery streams these bytes using the stored WebP MIME type.
                 'disk' => null,
